@@ -158,13 +158,15 @@ void sendSignal() {
   irsend.sendRaw(sigBuf, sigLen, IR_FREQ_KHZ);
 }
 
+// Bo thu luon bat tu setup(). Khong goi disableIRIn()/enableIRIn() nua
+// vi tren ESP32-S3 de gay reset khi vua thu xong.
 void startListen() {
-  irrecv.enableIRIn();
+  irrecv.resume();
   rxPhase = RX_LISTEN;
 }
 
 void stopListen() {
-  irrecv.disableIRIn();
+  // khong lam gi
 }
 
 // ---------- Ve man hinh ----------
@@ -260,21 +262,25 @@ void handleMain() {
   }
 }
 
-void handleRx() {
-  if (rxPhase == RX_LISTEN && irrecv.decode(&results)) {
-    uint16_t len = getCorrectedRawLength(&results);
-    uint16_t *raw = resultToRawArray(&results);
-    if (raw != nullptr) {
+void pollIr() {
+  if (!irrecv.decode(&results)) return;
+  if (screen == S_RX && rxPhase == RX_LISTEN && !results.overflow) {
+    uint16_t len = results.rawlen;
+    if (len > 1) {
+      len = len - 1;                       // bo phan tu dau (khoang trong)
       if (len > MAX_RAW) len = MAX_RAW;
-      memcpy(sigBuf, raw, len * sizeof(uint16_t));
+      for (uint16_t i = 0; i < len; i++) {
+        uint32_t us = (uint32_t)results.rawbuf[i + 1] * kRawTick;
+        sigBuf[i] = us > 65535 ? 65535 : (uint16_t)us;
+      }
       sigLen = len;
-      delete[] raw;
-      stopListen();
       rxPhase = RX_HAVE;
     }
-    irrecv.resume();
   }
+  irrecv.resume();
+}
 
+void handleRx() {
   if (pressed(bDown)) {
     stopListen();
     rxPhase = RX_IDLE;
@@ -332,9 +338,11 @@ void setup() {
   pinMode(PIN_OK, INPUT_PULLUP);
 
   Serial.begin(115200);  // khong cho Serial, tranh bi treo khi khong cam USB
+  Serial.printf("Reset reason: %d\n", (int)esp_reset_reason());
 
   // OLED
   Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.setClock(400000);
   oledOk = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
   if (!oledOk) oledOk = oled.begin(SSD1306_SWITCHCAPVCC, 0x3D);
   if (oledOk) {
@@ -353,15 +361,22 @@ void setup() {
 
   // IR
   irsend.begin();
+  irrecv.enableIRIn();   // bat bo thu mot lan duy nhat
   delay(800);
 }
 
+unsigned long lastDraw = 0;
+
 void loop() {
+  pollIr();
   switch (screen) {
     case S_MAIN: handleMain(); break;
     case S_RX:   handleRx();   break;
     case S_LIST: handleList(); break;
   }
-  draw();
-  delay(5);
+  if (millis() - lastDraw > 100) {
+    draw();
+    lastDraw = millis();
+  }
+  delay(2);
 }
